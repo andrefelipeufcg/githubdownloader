@@ -42,7 +42,7 @@ class Downloader
         curl_close($ch);
         
         if ($httpCode !== 200) {
-            throw new Exception("O repositório {$repo} não existe, não é público, ou não possui uma Release publicada.");
+            throw new Exception("O repositório {$repo} não existe, não é público, ou não possui uma release publicada.");
         }
         
         $data = json_decode($response, true);
@@ -234,7 +234,29 @@ class Downloader
         
         $this->removeDirectory($extractDir);
         
-        return "Pronto! O plugin '{$pluginName}' (versão {$tag}) foi baixado e atualizado com sucesso!";
+        $cacheCleared = false;
+        
+        // Tenta limpar o cache sem sudo
+        exec('php ' . GLPI_ROOT . '/bin/console cache:clear 2>&1', $out, $return_var);
+        if ($return_var === 0) {
+            $cacheCleared = true;
+        } else {
+            // Se falhou, tenta com sudo
+            exec('sudo -u www-data php ' . GLPI_ROOT . '/bin/console cache:clear 2>&1', $out2, $return_var2);
+            if ($return_var2 === 0) {
+                $cacheCleared = true;
+            }
+        }
+        
+        // Tenta reiniciar o servidor em background: primeiro sem sudo, se falhar, tenta com sudo.
+        // O subshell () faz com que a checagem do OU (||) aconteça em background.
+        exec('( systemctl restart apache2 || sudo systemctl restart apache2 ) > /dev/null 2>&1 &');
+        
+        if ($cacheCleared) {
+            return "Pronto! O plugin '{$pluginName}' (versão {$tag}) foi baixado e atualizado com sucesso!";
+        } else {
+            return "Pronto! O plugin '{$pluginName}' (versão {$tag}) foi baixado e atualizado, porém não foi possível limpar o cache automaticamente. Recomenda-se realizar a limpeza manualmente.";
+        }
     }
     
     private function removeDirectory(string $dir): void
