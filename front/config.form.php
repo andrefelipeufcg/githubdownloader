@@ -1,6 +1,9 @@
 <?php
 
-include ("../../../inc/includes.php");
+$inc = __DIR__ . '/../../../inc/includes.php';
+if (!file_exists($inc)) { $inc = ($_SERVER['DOCUMENT_ROOT'] ?? '') . '/inc/includes.php'; }
+if (!file_exists($inc)) { $inc = ($_SERVER['DOCUMENT_ROOT'] ?? '') . '/../inc/includes.php'; }
+include $inc;
 
 use GlpiPlugin\Githubdownloader\Downloader;
 
@@ -41,7 +44,7 @@ if (isset($_POST["download"])) {
 Html::header('GitHub Downloader', '', "config", "plugins");
 
 echo "<div class='center'>";
-echo "<form method='post' action='config.form.php' onsubmit='return confirm(\"ATENÇÃO: Você está prestes a baixar e instalar código de uma fonte externa. Se o repositório não for confiável ou tiver sido comprometido, isso pode resultar em execução de código malicioso no seu servidor. Você tem certeza que confia neste repositório?\");'>";
+echo "<form method='post' action='config.form.php' onsubmit='if(confirm(\"ATENÇÃO: Você está prestes a baixar e instalar código de uma fonte externa. Se o repositório não for confiável ou tiver sido comprometido, isso pode resultar em execução de código malicioso no seu servidor. Você tem certeza que confia neste repositório?\")) { document.getElementById(\"btn_download\").style.display=\"none\"; document.getElementById(\"div_loading\").style.display=\"inline-block\"; return true; } return false;'>";
 echo "<table class='tab_cadre_fixe'>";
 echo "<tr><th colspan='2'>Baixar Plugin do GitHub</th></tr>";
 echo "<tr class='tab_bg_1'>";
@@ -51,7 +54,8 @@ echo "</tr>";
 echo "<tr class='tab_bg_2'>";
 echo "<td colspan='2' class='center'>";
 echo "<input type='hidden' name='_glpi_csrf_token' value='" . Session::getNewCSRFToken() . "'>";
-echo "<input type='submit' name='download' value='Baixar e Instalar' class='btn btn-primary'>";
+echo "<input type='submit' id='btn_download' name='download' value='Baixar e Instalar' class='btn btn-primary'>";
+echo "<div id='div_loading' style='display:none; color:#555; padding: 5px;'><i class='fas fa-spinner fa-spin'></i> Aguarde, baixando e processando...</div>";
 echo "</td></tr>";
 echo "</table>";
 Html::closeForm();

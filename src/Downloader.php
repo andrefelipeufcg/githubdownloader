@@ -234,29 +234,43 @@ class Downloader
         
         $this->removeDirectory($extractDir);
         
-        $cacheCleared = false;
+        // Instala (ou atualiza) e ativa nativamente (bypassa CLI e restrições de ambiente)
+        $pluginClass = new \Plugin();
+        $pluginClass->checkStates(true); // Força GLPI a varrer novos plugins
         
-        // Tenta limpar o cache sem sudo
-        exec('php ' . GLPI_ROOT . '/bin/console cache:clear 2>&1', $out, $return_var);
-        if ($return_var === 0) {
-            $cacheCleared = true;
-        } else {
-            // Se falhou, tenta com sudo
-            exec('sudo -u www-data php ' . GLPI_ROOT . '/bin/console cache:clear 2>&1', $out2, $return_var2);
-            if ($return_var2 === 0) {
-                $cacheCleared = true;
+        if ($pluginClass->getFromDBbyDir($pluginName)) {
+            $id = $pluginClass->fields['id'];
+            $pluginClass->install($id);
+            
+            // Atualiza os dados após a instalação para refletir o estado correto
+            $pluginClass->getFromDB($id);
+            
+            // Tenta ativar apenas se o estado permitir
+            if (in_array($pluginClass->fields['state'], [\Plugin::NOTACTIVATED, \Plugin::ANEW])) {
+                $pluginClass->activate($id);
             }
         }
         
-        // Tenta reiniciar o servidor em background: primeiro sem sudo, se falhar, tenta com sudo.
-        // O subshell () faz com que a checagem do OU (||) aconteça em background.
-        exec('( systemctl restart apache2 || sudo systemctl restart apache2 ) > /dev/null 2>&1 &');
-        
-        if ($cacheCleared) {
-            return "Pronto! O plugin '{$pluginName}' (versão {$tag}) foi baixado e atualizado com sucesso!";
-        } else {
-            return "Pronto! O plugin '{$pluginName}' (versão {$tag}) foi baixado e atualizado, porém não foi possível limpar o cache automaticamente. Recomenda-se realizar a limpeza manualmente.";
+        // Limpa cache (tenta sem sudo, depois com sudo)
+        $cmdCache = 'php ' . GLPI_ROOT . '/bin/console cache:clear 2>&1';
+        exec($cmdCache, $out_cache, $ret_cache);
+        if ($ret_cache !== 0) {
+            exec('sudo -u www-data ' . $cmdCache, $out_cache2, $ret_cache);
         }
+        
+        $cacheCleared = ($ret_cache === 0);
+        
+        // Reinicia o servidor em background via sudo.
+        // O restart de um serviço de sistema invariavelmente requer elevação de privilégio.
+        exec('sudo systemctl restart apache2 > /dev/null 2>&1 &');
+        
+        $msg = "O código fonte do plugin '{$pluginName}' (versão {$tag}) foi baixado (verifique os avisos nativos do GLPI acima para conferir o status final da instalação e ativação).";
+        
+        if (!$cacheCleared) {
+            $msg .= " Aviso: O cache não pôde ser limpo via linha de comando.";
+        }
+        
+        return $msg;
     }
     
     private function removeDirectory(string $dir): void
