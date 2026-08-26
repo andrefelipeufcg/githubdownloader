@@ -249,25 +249,42 @@ class Downloader
             if (in_array($pluginClass->fields['state'], [\Plugin::NOTACTIVATED, \Plugin::ANEW])) {
                 $pluginClass->activate($id);
             }
+            
+            // Atualiza para pegar o estado final e limpa a poluição visual padrão do GLPI
+            $pluginClass->getFromDB($id);
+            $finalState = $pluginClass->fields['state'];
+            
+            if (isset($_SESSION['MESSAGE_AFTER_REDIRECT'][INFO])) {
+                unset($_SESSION['MESSAGE_AFTER_REDIRECT'][INFO]);
+            }
         }
         
-        // Limpa cache (tenta sem sudo, depois com sudo)
-        $cmdCache = 'php ' . GLPI_ROOT . '/bin/console cache:clear 2>&1';
-        exec($cmdCache, $out_cache, $ret_cache);
-        if ($ret_cache !== 0) {
-            exec('sudo -u www-data ' . $cmdCache, $out_cache2, $ret_cache);
+        // Limpeza completa do cache nativamente (bypassa o CLI que bloqueia no XAMPP)
+        $cacheCleared = false;
+        if (class_exists('Glpi\Cache\CacheManager')) {
+            $cm = new \Glpi\Cache\CacheManager();
+            if (method_exists($cm, 'resetAllCaches')) {
+                $cacheCleared = $cm->resetAllCaches();
+            }
         }
         
-        $cacheCleared = ($ret_cache === 0);
+        $msg = "O plugin '{$pluginName}' (versão {$tag}) foi baixado";
+        if (isset($finalState)) {
+            if ($finalState == \Plugin::ACTIVATED) {
+                $msg .= ", instalado e ativado com sucesso!";
+            } elseif ($finalState == \Plugin::TOBECONFIGURED) {
+                $msg .= " e instalado, porém requer configuração antes de ser ativado.";
+            } else {
+                $msg .= " e instalado, mas não pôde ser ativado automaticamente.";
+            }
+        } else {
+            $msg .= ", mas ocorreu um erro não identificado na instalação.";
+        }
         
-        // Reinicia o servidor em background via sudo.
-        // O restart de um serviço de sistema invariavelmente requer elevação de privilégio.
-        exec('sudo systemctl restart apache2 > /dev/null 2>&1 &');
-        
-        $msg = "O código fonte do plugin '{$pluginName}' (versão {$tag}) foi baixado (verifique os avisos nativos do GLPI acima para conferir o status final da instalação e ativação).";
-        
-        if (!$cacheCleared) {
-            $msg .= " Aviso: O cache não pôde ser limpo via linha de comando.";
+        if ($cacheCleared) {
+            $msg .= " (Cache do GLPI limpo com sucesso).";
+        } else {
+            $msg .= " (Aviso: Não foi possível limpar o cache do sistema).";
         }
         
         return $msg;
