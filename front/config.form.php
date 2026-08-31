@@ -19,6 +19,72 @@ if (!$is_superadmin) {
 /** @var array $CFG_GLPI */
 global $CFG_GLPI;
 
+if (isset($_GET['auto_update'])) {
+    $pluginName = $_GET['auto_update'];
+    $wasActive = $_GET['was_active'] ?? '0';
+    $tag = $_GET['tag'] ?? '';
+    
+    $pluginClass = new \Plugin();
+    // Em uma nova requisição, checkStates(true) carregará os NOVOS setup.php e detectará a versão nova!
+    $pluginClass->checkStates(true);
+    
+    if ($pluginClass->getFromDBbyDir($pluginName)) {
+        $id = $pluginClass->fields['id'];
+        
+        // Garante a inclusão do hook.php
+        \Plugin::load($pluginName, true);
+        
+        $currentState = (int) $pluginClass->fields['state'];
+        $needsInstall = in_array($currentState, [\Plugin::NOTINSTALLED, \Plugin::NOTUPDATED, \Plugin::ANEW]);
+        
+        if ($needsInstall) {
+            if (isset($_SESSION['MESSAGE_AFTER_REDIRECT'])) unset($_SESSION['MESSAGE_AFTER_REDIRECT']);
+            $pluginClass->install($id);
+            $pluginClass->getFromDB($id);
+            $currentState = (int) $pluginClass->fields['state'];
+        }
+        
+        $canActivate = in_array($currentState, [\Plugin::NOTACTIVATED, \Plugin::ANEW]);
+        
+        if ($canActivate) {
+            if (isset($_SESSION['MESSAGE_AFTER_REDIRECT'])) unset($_SESSION['MESSAGE_AFTER_REDIRECT']);
+            $pluginClass->activate($id);
+            $pluginClass->getFromDB($id);
+            $currentState = (int) $pluginClass->fields['state'];
+        }
+        
+        $cacheCleared = false;
+        if (class_exists('Glpi\Cache\CacheManager')) {
+            $cm = new \Glpi\Cache\CacheManager();
+            if (method_exists($cm, 'resetAllCaches')) {
+                $cacheCleared = $cm->resetAllCaches();
+            }
+        }
+        
+        if (isset($_SESSION['MESSAGE_AFTER_REDIRECT'])) unset($_SESSION['MESSAGE_AFTER_REDIRECT']);
+        
+        $msg = "O plugin '{$pluginName}' (versão {$tag}) foi atualizado";
+        if ($currentState === \Plugin::ACTIVATED) {
+            $msg .= " e ativado com sucesso!";
+        } elseif ($currentState === \Plugin::TOBECONFIGURED) {
+            $msg .= " e instalado, porém requer configuração antes de ser ativado.";
+        } else {
+            $msg .= " e instalado. Ative-o manualmente na página de Plugins.";
+        }
+        
+        if ($cacheCleared) {
+            $msg .= " (Cache do GLPI limpa com sucesso)";
+        } else {
+            $msg .= " (Aviso: Não foi possível limpar a cache do GLPI automaticamente)";
+        }
+        
+        Session::addMessageAfterRedirect($msg, false, INFO);
+    }
+    
+    header("Location: " . $CFG_GLPI['root_doc'] . '/front/plugin.php');
+    exit();
+}
+
 if (isset($_POST["download"])) {
     $url = $_POST["github_url"] ?? '';
     
@@ -29,6 +95,15 @@ if (isset($_POST["download"])) {
         $downloader = new Downloader();
         try {
             $result = $downloader->downloadAndInstall($url);
+            
+            if (is_array($result) && isset($result['action']) && $result['action'] === 'reload') {
+                $autoUpdateUrl = 'config.form.php?auto_update=' . urlencode($result['plugin']) . 
+                                 '&was_active=' . ($result['was_active'] ? '1' : '0') . 
+                                 '&tag=' . urlencode($result['tag']);
+                header("Location: $autoUpdateUrl");
+                exit();
+            }
+            
             Session::addMessageAfterRedirect($result, false, INFO);
             $pluginPageUrl = $CFG_GLPI['root_doc'] . '/front/plugin.php';
             header("Location: $pluginPageUrl");
@@ -39,7 +114,6 @@ if (isset($_POST["download"])) {
         }
     }
 }
-
 
 Html::header('GitHub Downloader', '', "config", "plugins");
 

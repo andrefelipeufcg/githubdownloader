@@ -7,7 +7,7 @@ use PharData;
 
 class Downloader
 {
-    public function downloadAndInstall(string $githubLink): string
+    public function downloadAndInstall(string $githubLink): array|string
     {
         // Remove https://github.com/ or http://github.com/
         $repo = preg_replace('#^https?://(www\.)?github\.com/#', '', $githubLink);
@@ -231,35 +231,64 @@ class Downloader
             $this->removeDirectory($extractDir);
             throw new Exception("Erro ao mover a pasta do plugin para o diretório de destino.");
         }
-        
         $this->removeDirectory($extractDir);
         
-        // Instala (ou atualiza) e ativa nativamente (bypassa CLI e restrições de ambiente)
-        $pluginClass = new \Plugin();
-        $pluginClass->checkStates(true); // Força GLPI a varrer novos plugins
+        // === CICLO DE VIDA: Instalar / Atualizar / Ativar ===
         
-        if ($pluginClass->getFromDBbyDir($pluginName)) {
-            $id = $pluginClass->fields['id'];
-            $pluginClass->install($id);
-            
-            // Atualiza os dados após a instalação para refletir o estado correto
-            $pluginClass->getFromDB($id);
-            
-            // Tenta ativar apenas se o estado permitir
-            if (in_array($pluginClass->fields['state'], [\Plugin::NOTACTIVATED, \Plugin::ANEW])) {
-                $pluginClass->activate($id);
-            }
-            
-            // Atualiza para pegar o estado final e limpa a poluição visual padrão do GLPI
-            $pluginClass->getFromDB($id);
-            $finalState = $pluginClass->fields['state'];
-            
-            if (isset($_SESSION['MESSAGE_AFTER_REDIRECT'][INFO])) {
-                unset($_SESSION['MESSAGE_AFTER_REDIRECT'][INFO]);
-            }
+        $pluginClass = new \Plugin();
+        
+        // Verificar se o plugin já existia antes e qual era seu estado
+        $wasKnown  = $pluginClass->getFromDBbyDir($pluginName);
+        $wasActive = $wasKnown && ((int) $pluginClass->fields['state'] === \Plugin::ACTIVATED);
+        $pluginId  = $wasKnown ? $pluginClass->fields['id'] : null;
+        // Tentar instalar/ativar aqui falharia (usaria código velho e checkStates não detectaria a nova versão).
+        // Solução: retornamos uma instrução para o frontend fazer um redirect, forçando o PHP a carregar as novas funções.
+        if ($wasKnown) {
+            return [
+                'action'     => 'reload',
+                'plugin'     => $pluginName,
+                'tag'        => $tag,
+                'was_active' => $wasActive
+            ];
+        }
+
+        // ==============================================================
+        // Fluxo para Plugins NOVOS (não existiam, logo não estão em memória)
+        // ==============================================================
+        
+        // Força o GLPI a re-escanear o diretório e registrar o novo plugin
+        $pluginClass->checkStates(true);
+        $pluginClass->getFromDBbyDir($pluginName);
+        $pluginId = $pluginClass->fields['id'] ?? null;
+        
+        if (!$pluginId) {
+            return "O plugin '{$pluginName}' (versão {$tag}) foi baixado, mas o GLPI não conseguiu registrá-lo. Verifique se o setup.php do plugin é válido.";
         }
         
-        // Limpeza completa do cache nativamente (bypassa o CLI que bloqueia no XAMPP)
+        $currentState = (int) $pluginClass->fields['state'];
+        
+        \Plugin::load($pluginName, true);
+        
+        $needsInstall = in_array($currentState, [\Plugin::NOTINSTALLED, \Plugin::ANEW]);
+        
+        if ($needsInstall) {
+            if (isset($_SESSION['MESSAGE_AFTER_REDIRECT'])) unset($_SESSION['MESSAGE_AFTER_REDIRECT']);
+            $pluginClass->install($pluginId);
+            $pluginClass->getFromDB($pluginId);
+            $currentState = (int) $pluginClass->fields['state'];
+        }
+        
+        $canActivate = in_array($currentState, [\Plugin::NOTACTIVATED, \Plugin::ANEW]);
+        
+        if ($canActivate) {
+            if (isset($_SESSION['MESSAGE_AFTER_REDIRECT'])) unset($_SESSION['MESSAGE_AFTER_REDIRECT']);
+            $pluginClass->activate($pluginId);
+            $pluginClass->getFromDB($pluginId);
+            $currentState = (int) $pluginClass->fields['state'];
+        }
+        
+        if (isset($_SESSION['MESSAGE_AFTER_REDIRECT'])) unset($_SESSION['MESSAGE_AFTER_REDIRECT']);
+        
         $cacheCleared = false;
         if (class_exists('Glpi\Cache\CacheManager')) {
             $cm = new \Glpi\Cache\CacheManager();
@@ -269,22 +298,19 @@ class Downloader
         }
         
         $msg = "O plugin '{$pluginName}' (versão {$tag}) foi baixado";
-        if (isset($finalState)) {
-            if ($finalState == \Plugin::ACTIVATED) {
-                $msg .= ", instalado e ativado com sucesso!";
-            } elseif ($finalState == \Plugin::TOBECONFIGURED) {
-                $msg .= " e instalado, porém requer configuração antes de ser ativado.";
-            } else {
-                $msg .= " e instalado, mas não pôde ser ativado automaticamente.";
-            }
+        
+        if ($currentState === \Plugin::ACTIVATED) {
+            $msg .= " e ativado com sucesso!";
+        } elseif ($currentState === \Plugin::TOBECONFIGURED) {
+            $msg .= " e instalado, porém requer configuração antes de ser ativado.";
         } else {
-            $msg .= ", mas ocorreu um erro não identificado na instalação.";
+            $msg .= " e instalado. Ative-o manualmente na página de Plugins.";
         }
         
         if ($cacheCleared) {
-            $msg .= " (Cache do GLPI limpo com sucesso).";
+            $msg .= " (Cache do GLPI limpa com sucesso)";
         } else {
-            $msg .= " (Aviso: Não foi possível limpar o cache do sistema).";
+            $msg .= " (Aviso: Não foi possível limpar a cache do GLPI automaticamente)";
         }
         
         return $msg;
