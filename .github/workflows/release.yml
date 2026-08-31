@@ -55,6 +55,10 @@ jobs:
           if ! git diff-index --quiet HEAD; then
             git commit -m "chore: auto-bump version to ${VERSION} [skip ci]"
             git push origin main
+            
+            # Mover a tag para o commit de bump para que a release pegue os arquivos atualizados
+            git tag -f "v${VERSION}" HEAD
+            git push -f origin "v${VERSION}"
           fi
 
       - name: Build release ZIP
