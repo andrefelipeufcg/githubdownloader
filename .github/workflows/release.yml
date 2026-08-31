@@ -1,0 +1,87 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Determine version from tag
+        id: version
+        run: echo "tag=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          tools: composer:v2
+
+      - name: Install Composer dependencies
+        run: composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
+        continue-on-error: true
+
+      - name: Auto-bump version in files and commit
+        run: |
+          VERSION="${{ steps.version.outputs.tag }}"
+          
+          # Update setup.php
+          sed -i "s/define('PLUGIN_GITHUBDOWNLOADER_VERSION', '.*');/define('PLUGIN_GITHUBDOWNLOADER_VERSION', '${VERSION}');/" setup.php
+          
+          # Update githubdownloader.xml if version doesn't exist
+          if [ -f "githubdownloader.xml" ]; then
+            if ! grep -q "<num>${VERSION}</num>" githubdownloader.xml; then
+              NEW_VERSION_BLOCK="      <version>\n         <num>${VERSION}</num>\n         <compatibility>\&gt;=10.0.0</compatibility>\n         <download_url>https://github.com/andrefelipeufcg/githubdownloader/releases/download/v${VERSION}/glpi-githubdownloader-v${VERSION}.zip</download_url>\n      </version>"
+              sed -i "s|<versions>|<versions>\n${NEW_VERSION_BLOCK}|" githubdownloader.xml
+            fi
+          fi
+          
+          # Commit and push to main
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git add setup.php githubdownloader.xml
+          if ! git diff-index --quiet HEAD; then
+            git commit -m "chore: auto-bump version to ${VERSION} [skip ci]"
+            git push origin main
+          fi
+
+      - name: Build release ZIP
+        run: |
+          PLUGIN_NAME="githubdownloader"
+          TAG="v${{ steps.version.outputs.tag }}"
+
+          # Create a temporary directory with the plugin name
+          mkdir -p /tmp/build/${PLUGIN_NAME}
+
+          # Copy all files except git and CI artifacts
+          rsync -a \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='.gitignore' \
+            --exclude='tests' \
+            --exclude='composer.lock' \
+            --exclude='.phpunit.result.cache' \
+            ./ /tmp/build/${PLUGIN_NAME}/
+
+          # Create the ZIP from the parent so the archive root is githubdownloader/
+          cd /tmp/build
+          zip -r "${GITHUB_WORKSPACE}/glpi-${PLUGIN_NAME}-${TAG}.zip" ${PLUGIN_NAME}/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ steps.version.outputs.tag }}
+          files: glpi-githubdownloader-v${{ steps.version.outputs.tag }}.zip
+          generate_release_notes: true
