@@ -70,7 +70,10 @@ class Downloader
             }
         }
         
-        $pluginsDir = GLPI_ROOT . '/plugins';
+        $marketplaceDir = defined('GLPI_MARKETPLACE_DIR') ? GLPI_MARKETPLACE_DIR : GLPI_ROOT . '/marketplace';
+        $pluginsDir = is_dir($marketplaceDir . '/' . $pluginName)
+            ? $marketplaceDir
+            : GLPI_ROOT . '/plugins';
         if (!is_writable($pluginsDir)) {
             throw new Exception("O diretório de plugins (" . $pluginsDir . ") não tem permissão de escrita para o processo do servidor web.");
         }
@@ -219,7 +222,10 @@ class Downloader
             if (is_dir($backupDir)) {
                 $this->removeDirectory($backupDir);
             }
-            rename($finalPluginDir, $backupDir);
+            if (!rename($finalPluginDir, $backupDir)) {
+                $this->removeDirectory($extractDir);
+                throw new Exception("Não foi possível criar o backup do plugin em {$backupDir}.");
+            }
         }
         
         // Mover para o diretório final
